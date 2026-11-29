@@ -6,8 +6,8 @@ on:
     inputs:
       environment:
         type: choice
-        options: [staging, dev, prod]
-        default: staging
+        options: [dev, staging, prod]
+        default: dev
       tags:
         type: choice
         options: ['@regression', '@smoke', '@api', '@gui']
@@ -15,6 +15,7 @@ on:
 
 jobs:
   tests:
+    name: ${{ matrix.project }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -25,13 +26,33 @@ jobs:
         working-directory: e2e
     env:
       CI: true
-      TEST_ENV: ${{ inputs.environment || 'staging' }}
-      TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+      TEST_ENV: ${{ inputs.environment || 'dev' }}
+      # The dev environment is a throwaway app and database started inside this job,
+      # so its password and secrets are not real credentials.
+      TEST_PASSWORD: ci-only-password
+      SEED_COMMAND: node scripts/seed.js
+      DATABASE_URL: mongodb://localhost:27018/bidium_e2e?replicaSet=rs0&directConnection=true
+      NEXTAUTH_SECRET: ci-only-secret
+      NEXTAUTH_URL: http://localhost:3000
+      JWT_SECRET: ci-only-jwt
+      STRIPE_SECRET_KEY: sk_test_dummy
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      # Test database and the application under test
+      - run: docker compose up -d --wait
+      - name: Build and start Bidium
+        working-directory: .
+        run: |
+          npm ci
+          npm run build
+          npm run start &
+          curl --retry 30 --retry-delay 2 --retry-connrefused -sf -o /dev/null http://localhost:3000/sign-in
+
+      # Tests
       - run: npm ci
       - run: npx playwright install --with-deps
       - run: npx playwright test --project=${{ matrix.project }} --grep "${{ inputs.tags || '@regression' }}"
